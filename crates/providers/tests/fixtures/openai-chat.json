@@ -1,0 +1,1 @@
+{"choices":[{"message":{"content":"{\"mode\":\"guide\",\"language\":\"english\",\"summary\":\"Open Start\",\"steps\":[{\"index\":1,\"say\":\"Click the Start button.\",\"caption\":\"Start\",\"target\":{\"elementId\":\"e1\",\"point\":null,\"description\":\"Start button\"},\"expect\":\"click_only\"}],\"needsMoreSteps\":false,\"refusal\":null,\"confidence\":0.95}"}}]}

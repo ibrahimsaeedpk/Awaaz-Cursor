@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-repeat-session"
+description = "Enables the repeat_session command without any pre-configured scope."
+commands.allow = ["repeat_session"]
+
+[[permission]]
+identifier = "deny-repeat-session"
+description = "Denies the repeat_session command without any pre-configured scope."
+commands.deny = ["repeat_session"]

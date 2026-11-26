@@ -1,0 +1,31 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-window",
+  "description": "Only validated application commands and session events are exposed.",
+  "platforms": ["windows"],
+  "windows": ["main"],
+  "permissions": [
+    "core:event:default",
+    "allow-get-settings",
+    "allow-save-settings",
+    "allow-export-settings",
+    "allow-import-settings",
+    "allow-set-provider-key",
+    "allow-clear-provider-key",
+    "allow-has-provider-key",
+    "allow-get-session-state",
+    "allow-start-typed-session",
+    "allow-start-voice-session",
+    "allow-finish-voice-session",
+    "allow-cancel-session",
+    "allow-advance-session",
+    "allow-back-session",
+    "allow-repeat-session",
+    "allow-retry-session",
+    "allow-set-paused",
+    "allow-clear-history",
+    "allow-test-microphone",
+    "allow-test-provider",
+    "allow-play-voice-sample"
+  ]
+}

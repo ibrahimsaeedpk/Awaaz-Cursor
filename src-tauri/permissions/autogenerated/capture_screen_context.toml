@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-capture-screen-context"
+description = "Enables the capture_screen_context command without any pre-configured scope."
+commands.allow = ["capture_screen_context"]
+
+[[permission]]
+identifier = "deny-capture-screen-context"
+description = "Denies the capture_screen_context command without any pre-configured scope."
+commands.deny = ["capture_screen_context"]
