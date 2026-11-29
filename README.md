@@ -42,6 +42,17 @@ npm run tauri build
 
 The configured bundle target is an NSIS installer. Code signing must be configured by the publisher before distributing an installer.
 
+## Hosted website
+
+The Vercel site is a separate static landing page. It does not load the desktop React app because screen capture, audio, credentials, global hotkeys, and provider calls require the Windows Tauri backend.
+
+```powershell
+npm ci
+npm run build:web
+```
+
+Vercel uses `vercel.json` to run `build:web` and publish `dist-web`. Preview the site locally with `npm run dev:web`.
+
 ## Bring your own key
 
 Open **Settings → Providers** after completing setup. Awaaz Cursor supports:
@@ -87,6 +98,7 @@ Tests use recorded or synthetic fixtures and do not require live provider keys. 
 - `crates/core-types/` — validated settings, privacy filtering, prompts, targets, and guide schema
 - `crates/providers/` — LLM, STT, TTS, and hardened HTTP adapters
 - `src/` — React main window and transparent overlay
+- `web/` — static landing page hosted on Vercel
 - `docs/` — architecture, provider integration, and privacy documentation
 
 ## Contributing and roadmap

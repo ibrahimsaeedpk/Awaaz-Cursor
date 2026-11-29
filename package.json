@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:web": "vite --config vite.web.config.mjs",
     "build": "tsc && vite build",
+    "build:web": "vite build --config vite.web.config.mjs",
     "test": "node --test src/overlay-model.test.ts",
     "lint": "eslint .",
     "preview": "vite preview",
