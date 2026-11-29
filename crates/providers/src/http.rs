@@ -5,6 +5,7 @@ use awaaz_core_types::settings::validate_provider_endpoint;
 use reqwest::Client;
 use reqwest::redirect::Policy;
 use url::Url;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{ProviderError, ProviderResult};
 
@@ -82,21 +83,24 @@ pub(crate) async fn read_limited(
     {
         return Err(ProviderError::PayloadTooLarge);
     }
-    let mut body = Vec::new();
+    let mut body = Zeroizing::new(Vec::new());
     while let Some(chunk) = response.chunk().await.map_err(map_request_error)? {
         if body.len().saturating_add(chunk.len()) > limit {
             return Err(ProviderError::PayloadTooLarge);
         }
         body.extend_from_slice(&chunk);
+        if let Ok(mut chunk) = chunk.try_into_mut() {
+            chunk.zeroize();
+        }
     }
-    Ok(body)
+    Ok(std::mem::take(&mut *body))
 }
 
 pub(crate) async fn read_json_limited(
     response: reqwest::Response,
     limit: usize,
 ) -> ProviderResult<serde_json::Value> {
-    let body = read_limited(response, limit).await?;
+    let body = Zeroizing::new(read_limited(response, limit).await?);
     serde_json::from_slice(&body).map_err(|_| ProviderError::InvalidResponse)
 }
 

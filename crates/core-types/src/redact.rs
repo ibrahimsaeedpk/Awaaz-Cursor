@@ -9,9 +9,9 @@ fn cnic_pattern() -> &'static Regex {
     PATTERN.get_or_init(|| Regex::new(r"(?<!\d)\d{5}-\d{7}-\d(?!\d)").unwrap())
 }
 
-fn card_pattern() -> &'static Regex {
+fn long_number_pattern() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN.get_or_init(|| Regex::new(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)").unwrap())
+    PATTERN.get_or_init(|| Regex::new(r"(?<!\d)(?:\d[ -]?){8,}\d(?!\d)").unwrap())
 }
 
 fn otp_pattern() -> &'static Regex {
@@ -21,7 +21,7 @@ fn otp_pattern() -> &'static Regex {
 
 pub fn redact_sensitive_text(input: &str) -> String {
     let without_cnic = cnic_pattern().replace_all(input, REDACTED);
-    let without_cards = card_pattern().replace_all(&without_cnic, REDACTED);
+    let without_cards = long_number_pattern().replace_all(&without_cnic, REDACTED);
     otp_pattern()
         .replace_all(&without_cards, REDACTED)
         .into_owned()
@@ -77,8 +77,24 @@ mod tests {
             "Attach files and choose Save as PDF"
         );
         assert_eq!(
-            redact_sensitive_text("12345678901234567890"),
-            "12345678901234567890"
+            redact_sensitive_text("There are 123 pages in this document."),
+            "There are 123 pages in this document."
         );
+    }
+
+    #[test]
+    fn redacts_phone_account_and_long_numeric_identifiers() {
+        for input in [
+            "Call 0300-1234567",
+            "Account 123456789",
+            "Reference 12345678901234567890",
+        ] {
+            let output = redact_sensitive_text(input);
+            assert_eq!(output.matches("[redacted]").count(), 1, "{input}");
+            assert!(
+                !output.chars().any(|character| character.is_ascii_digit()),
+                "{output}"
+            );
+        }
     }
 }

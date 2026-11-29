@@ -31,6 +31,7 @@ impl Drop for WavInput {
 
 impl WavInput {
     pub fn new(bytes: Vec<u8>) -> ProviderResult<Self> {
+        let mut bytes = Zeroizing::new(bytes);
         if bytes.len() < 44
             || bytes.len() > MAX_WAV_BYTES
             || bytes.get(0..4) != Some(b"RIFF")
@@ -39,7 +40,7 @@ impl WavInput {
             return Err(ProviderError::PayloadTooLarge);
         }
         Ok(Self {
-            bytes: Bytes::from(bytes),
+            bytes: Bytes::from(std::mem::take(&mut *bytes)),
         })
     }
 }
@@ -136,10 +137,12 @@ impl OpenAiCompatibleStt {
         api_key: Option<String>,
         allow_private: bool,
     ) -> ProviderResult<Self> {
+        let mut supplied_key = api_key.map(Zeroizing::new);
         endpoint(&base_url, allow_private)?;
-        let api_key = api_key
+        let api_key = supplied_key
+            .take()
             .filter(|key| !key.trim().is_empty())
-            .map(validated_key)
+            .map(|mut key| validated_key(std::mem::take(&mut *key)))
             .transpose()?;
         if api_key.is_none() && !allow_private {
             return Err(ProviderError::MissingCredential);
@@ -252,10 +255,11 @@ pub(crate) fn detect_language(text: &str) -> Option<Language> {
 }
 
 fn validated_key(value: String) -> ProviderResult<Zeroizing<String>> {
+    let value = Zeroizing::new(value);
     if value.len() < 8 || value.len() > 4096 || value.chars().any(char::is_control) {
         return Err(ProviderError::MissingCredential);
     }
-    Ok(Zeroizing::new(value))
+    Ok(value)
 }
 
 fn validate_model(model: &str) -> ProviderResult<()> {
@@ -278,6 +282,18 @@ mod tests {
     #[test]
     fn rejects_non_wav_audio() {
         assert!(WavInput::new(vec![0; 44]).is_err());
+    }
+
+    #[test]
+    fn local_provider_constructor_preserves_explicit_endpoint_credentials() {
+        let provider = super::OpenAiCompatibleStt::new(
+            "http://127.0.0.1:8080/v1".to_owned(),
+            Some("stored-cloud-key".to_owned()),
+            true,
+        )
+        .unwrap();
+
+        assert!(provider.api_key.is_some());
     }
 
     #[test]

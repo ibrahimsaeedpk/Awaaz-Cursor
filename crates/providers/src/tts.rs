@@ -86,7 +86,7 @@ impl UpliftTts {
             .ok()
             .filter(|rate| (8_000..=48_000).contains(rate))
             .ok_or(ProviderError::InvalidResponse)?;
-        let bytes = read_limited(response, MAX_AUDIO_BYTES).await?;
+        let mut bytes = Zeroizing::new(read_limited(response, MAX_AUDIO_BYTES).await?);
         if bytes.is_empty() || bytes.len() % 2 != 0 {
             return Err(ProviderError::InvalidResponse);
         }
@@ -94,7 +94,7 @@ impl UpliftTts {
             format: AudioFormat::Pcm16Le,
             sample_rate,
             channels: 1,
-            bytes,
+            bytes: std::mem::take(&mut *bytes),
         })
     }
 }
@@ -133,15 +133,17 @@ pub(crate) fn validate_request(text: &str, voice_id: &str) -> ProviderResult<()>
 }
 
 fn validated_key(value: String) -> ProviderResult<Zeroizing<String>> {
+    let value = Zeroizing::new(value);
     if value.len() < 8 || value.len() > 4096 || value.chars().any(char::is_control) {
         return Err(ProviderError::MissingCredential);
     }
-    Ok(Zeroizing::new(value))
+    Ok(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::validate_request;
+    use zeroize::Zeroize;
 
     #[test]
     fn bounds_tts_text_and_voice_ids() {
@@ -149,5 +151,21 @@ mod tests {
         assert!(validate_request("", "v_8eelc901").is_err());
         assert!(validate_request("hello", "bad/voice").is_err());
         assert!(validate_request(&"a".repeat(2501), "v_8eelc901").is_err());
+    }
+
+    #[test]
+    fn zeroizes_synthesized_audio() {
+        let mut audio = super::SynthesizedAudio {
+            format: super::AudioFormat::Pcm16Le,
+            sample_rate: 22_050,
+            channels: 1,
+            bytes: vec![7; 32],
+        };
+
+        audio.zeroize();
+
+        assert!(audio.bytes.iter().all(|byte| *byte == 0));
+        assert_eq!(audio.sample_rate, 0);
+        assert_eq!(audio.channels, 0);
     }
 }

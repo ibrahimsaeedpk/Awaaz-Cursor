@@ -13,7 +13,7 @@ main React UI --explicit IPC--> SessionController --> SessionWorker
                                                    +-- OverlayManager
 
 read-only keyboard/mouse hooks --> SessionController commands
-overlay window <---- receive-only session/overlay events
+overlay window <---- receive-only overlay display events
 ```
 
 ## Workspace
@@ -110,7 +110,7 @@ No screenshot, audio file, transcript file, or session-history database is writt
 
 ## Input hooks
 
-`WH_KEYBOARD_LL` and `WH_MOUSE_LL` hooks are read-only and always call `CallNextHookEx`. Injected events are ignored. The module imports no `SendInput`, `keybd_event`, or `mouse_event` API.
+`WH_KEYBOARD_LL` and `WH_MOUSE_LL` hooks are read-only and always call `CallNextHookEx`. Injected and auto-repeat keyboard events are ignored. The hook retains only hotkey/session state, not a set of arbitrary pressed key codes. The module imports no `SendInput`, `keybd_event`, or `mouse_event` API.
 
 Hooks translate configured hotkeys, Right Ctrl, arrows, R, Escape, pause, typed fallback, and clicks on the active target into internal session commands. They never synthesize input.
 

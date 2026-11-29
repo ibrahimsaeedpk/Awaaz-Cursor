@@ -208,6 +208,9 @@ async fn test_provider(
 ) -> Result<ProviderTestResult, String> {
     let provider_kind = SecretProvider::parse(&provider)?;
     let settings = state.settings_snapshot()?;
+    if !settings.onboarding_complete {
+        return Err("Complete setup before testing providers.".to_owned());
+    }
     let outcome: Result<(), String> = match provider_kind {
         SecretProvider::Llm => async {
             let llm = create_llm(&settings, &state.secrets)?;
@@ -318,6 +321,9 @@ async fn test_provider(
 #[tauri::command]
 async fn play_voice_sample(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let settings = state.settings_snapshot()?;
+    if !settings.onboarding_complete {
+        return Err("Complete setup before playing a provider voice sample.".to_owned());
+    }
     let tts = create_tts(&settings, &state.secrets)?;
     let player = Arc::clone(&state.audio_player);
     let cancel = Arc::new(AtomicBool::new(false));

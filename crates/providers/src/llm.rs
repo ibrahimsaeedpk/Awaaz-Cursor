@@ -97,12 +97,16 @@ impl LlmProvider for AnthropicLlm {
         options: &'a LlmOptions,
     ) -> Pin<Box<dyn Future<Output = ProviderResult<GuideResponse>> + Send + 'a>> {
         Box::pin(async move {
-            if context.secure_input {
-                return Ok(private_screen_refusal(context.user_language));
-            }
+            let context = match sanitize_provider_context(context) {
+                Ok(context) => context,
+                Err(ProviderError::SensitiveScreen) => {
+                    return Ok(private_screen_refusal(context.user_language));
+                }
+                Err(error) => return Err(error),
+            };
             tokio::time::timeout(LLM_TIMEOUT, async {
                 for attempt in 0..2 {
-                    match self.request_once(context, options).await {
+                    match self.request_once(&context, options).await {
                         Ok(guide) => return Ok(guide),
                         Err(ProviderError::InvalidResponse) if attempt == 0 => continue,
                         Err(error) => return Err(error),
@@ -175,12 +179,16 @@ impl LlmProvider for GeminiLlm {
         options: &'a LlmOptions,
     ) -> Pin<Box<dyn Future<Output = ProviderResult<GuideResponse>> + Send + 'a>> {
         Box::pin(async move {
-            if context.secure_input {
-                return Ok(private_screen_refusal(context.user_language));
-            }
+            let context = match sanitize_provider_context(context) {
+                Ok(context) => context,
+                Err(ProviderError::SensitiveScreen) => {
+                    return Ok(private_screen_refusal(context.user_language));
+                }
+                Err(error) => return Err(error),
+            };
             tokio::time::timeout(LLM_TIMEOUT, async {
                 for attempt in 0..2 {
-                    match self.request_once(context, options).await {
+                    match self.request_once(&context, options).await {
                         Ok(guide) => return Ok(guide),
                         Err(ProviderError::InvalidResponse) if attempt == 0 => continue,
                         Err(error) => return Err(error),
@@ -206,10 +214,12 @@ impl OpenAiCompatibleLlm {
         api_key: Option<String>,
         allow_private: bool,
     ) -> ProviderResult<Self> {
+        let mut supplied_key = api_key.map(Zeroizing::new);
         endpoint(&base_url, allow_private)?;
-        let api_key = api_key
+        let api_key = supplied_key
+            .take()
             .filter(|key| !key.trim().is_empty())
-            .map(validated_key)
+            .map(|mut key| validated_key(std::mem::take(&mut *key)))
             .transpose()?;
         if api_key.is_none() && !allow_private {
             return Err(ProviderError::MissingCredential);
@@ -267,12 +277,16 @@ impl LlmProvider for OpenAiCompatibleLlm {
         options: &'a LlmOptions,
     ) -> Pin<Box<dyn Future<Output = ProviderResult<GuideResponse>> + Send + 'a>> {
         Box::pin(async move {
-            if context.secure_input {
-                return Ok(private_screen_refusal(context.user_language));
-            }
+            let context = match sanitize_provider_context(context) {
+                Ok(context) => context,
+                Err(ProviderError::SensitiveScreen) => {
+                    return Ok(private_screen_refusal(context.user_language));
+                }
+                Err(error) => return Err(error),
+            };
             tokio::time::timeout(LLM_TIMEOUT, async {
                 for attempt in 0..2 {
-                    match self.request_once(context, options).await {
+                    match self.request_once(&context, options).await {
                         Ok(guide) => return Ok(guide),
                         Err(ProviderError::InvalidResponse) if attempt == 0 => continue,
                         Err(error) => return Err(error),
@@ -296,10 +310,11 @@ fn system_with_schema(language: Language) -> String {
 }
 
 fn validated_key(value: String) -> ProviderResult<Zeroizing<String>> {
+    let value = Zeroizing::new(value);
     if value.len() < 8 || value.len() > 4096 || value.chars().any(char::is_control) {
         return Err(ProviderError::MissingCredential);
     }
-    Ok(Zeroizing::new(value))
+    Ok(value)
 }
 
 fn validate_model(model: &str) -> ProviderResult<()> {
@@ -319,7 +334,7 @@ fn anthropic_guide_value(value: &Value) -> ProviderResult<&Value> {
         .as_array()
         .ok_or(ProviderError::InvalidResponse)?;
     for block in content {
-        if block["type"] == "tool_use" {
+        if block["type"] == "tool_use" && block["name"] == "provide_guide" {
             return block["input"]
                 .as_object()
                 .map(|_| block.get("input").unwrap())
@@ -372,17 +387,7 @@ fn openai_response_text(value: &Value) -> ProviderResult<String> {
 }
 
 fn parse_guide_json(text: &str, context: &ScreenContext) -> ProviderResult<GuideResponse> {
-    let trimmed = text.trim();
-    let json = if let Some(rest) = trimmed.strip_prefix("```") {
-        let rest = rest
-            .strip_prefix("json")
-            .unwrap_or(rest)
-            .trim_start_matches(['\r', '\n']);
-        rest.strip_suffix("```").unwrap_or(rest).trim()
-    } else {
-        trimmed
-    };
-    let value = serde_json::from_str(json).map_err(|_| ProviderError::InvalidResponse)?;
+    let value = serde_json::from_str(text.trim()).map_err(|_| ProviderError::InvalidResponse)?;
     parse_guide_value(&value, context)
 }
 
@@ -391,6 +396,19 @@ fn parse_guide_value(value: &Value, context: &ScreenContext) -> ProviderResult<G
         .map_err(|_| ProviderError::InvalidResponse)?;
     guide
         .validate(context)
+        .map_err(|_| ProviderError::InvalidResponse)
+}
+
+fn sanitize_provider_context(context: &ScreenContext) -> ProviderResult<ScreenContext> {
+    if context.has_secure_input() {
+        return Err(ProviderError::SensitiveScreen);
+    }
+    context
+        .validate()
+        .map_err(|_| ProviderError::InvalidResponse)?;
+    context
+        .clone()
+        .sanitize_for_provider()
         .map_err(|_| ProviderError::InvalidResponse)
 }
 
@@ -419,10 +437,11 @@ fn private_screen_refusal(language: Language) -> GuideResponse {
 mod tests {
     use super::{
         anthropic_guide_value, gemini_response_text, openai_response_text, parse_guide_json,
+        sanitize_provider_context,
     };
-    use awaaz_core_types::context::{AppInfo, CursorPosition, ScreenContext};
+    use awaaz_core_types::context::{AppInfo, CursorPosition, ScreenContext, UiElement};
     use awaaz_core_types::language::Language;
-    use awaaz_core_types::target::MonitorGeometry;
+    use awaaz_core_types::target::{MonitorGeometry, Rect};
     use serde_json::json;
 
     fn context() -> ScreenContext {
@@ -463,9 +482,10 @@ mod tests {
     }
 
     #[test]
-    fn parses_fenced_json_and_rejects_unknown_fields() {
+    fn rejects_fenced_json_and_unknown_fields() {
         let text = format!("```json\n{}\n```", response());
-        assert!(parse_guide_json(&text, &context()).is_ok());
+        assert!(parse_guide_json(&text, &context()).is_err());
+        assert!(parse_guide_json(&response().to_string(), &context()).is_ok());
         let mut invalid = response();
         invalid["click"] = json!(true);
         assert!(parse_guide_json(&invalid.to_string(), &context()).is_err());
@@ -473,8 +493,22 @@ mod tests {
 
     #[test]
     fn extracts_each_providers_text_or_tool_payload() {
-        let anthropic = json!({ "content": [{ "type": "tool_use", "input": response() }] });
+        let anthropic = json!({
+            "content": [{
+                "type": "tool_use",
+                "name": "provide_guide",
+                "input": response()
+            }]
+        });
         assert!(anthropic_guide_value(&anthropic).is_ok());
+        let wrong_tool = json!({
+            "content": [{
+                "type": "tool_use",
+                "name": "unexpected_tool",
+                "input": response()
+            }]
+        });
+        assert!(anthropic_guide_value(&wrong_tool).is_err());
         let gemini = json!({ "candidates": [{ "content": { "parts": [{ "text": "{}" }] } }] });
         assert_eq!(gemini_response_text(&gemini).unwrap().as_str(), "{}");
         let openai = json!({ "choices": [{ "message": { "content": "{}" } }] });
@@ -485,5 +519,49 @@ mod tests {
     fn rejects_empty_provider_output() {
         assert!(gemini_response_text(&json!({ "candidates": [] })).is_err());
         assert!(openai_response_text(&json!({ "choices": [] })).is_err());
+    }
+
+    #[test]
+    fn local_provider_constructor_preserves_explicit_endpoint_credentials() {
+        let provider = super::OpenAiCompatibleLlm::new(
+            "http://127.0.0.1:8080/v1".to_owned(),
+            Some("stored-cloud-key".to_owned()),
+            true,
+        )
+        .unwrap();
+
+        assert!(provider.api_key.is_some());
+    }
+
+    #[test]
+    fn sanitizes_context_before_any_provider_request() {
+        let mut ctx = context();
+        ctx.transcript = "CNIC 12345-6789012-3".to_owned();
+
+        let sanitized = sanitize_provider_context(&ctx).unwrap();
+
+        assert!(!sanitized.transcript.contains("12345"));
+    }
+
+    #[test]
+    fn rejects_password_elements_even_without_the_aggregate_flag() {
+        let mut ctx = context();
+        ctx.elements.push(UiElement {
+            id: "e1".to_owned(),
+            control_type: "Edit".to_owned(),
+            name: "Password".to_owned(),
+            rect: Rect::new(10, 10, 40, 20),
+            enabled: true,
+            value: Some("secret".to_owned()),
+            automation_id: None,
+            is_password: true,
+            focused: true,
+            private: false,
+        });
+
+        assert_eq!(
+            sanitize_provider_context(&ctx).unwrap_err(),
+            crate::ProviderError::SensitiveScreen
+        );
     }
 }

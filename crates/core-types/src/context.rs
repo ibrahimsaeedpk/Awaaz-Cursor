@@ -63,6 +63,12 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn redact_bounded(input: &str, max_len: usize) -> String {
+    let scan_limit = max_len.saturating_add(64);
+    let normalized = sanitize_single_line(input, scan_limit);
+    sanitize_single_line(&redact_sensitive_text(&normalized), max_len)
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StepOutcome {
@@ -106,18 +112,18 @@ impl ScreenContext {
     }
 
     pub fn has_secure_input(&self) -> bool {
-        self.secure_input || self.elements.iter().any(|element| element.is_password)
+        self.secure_input
+            || self
+                .elements
+                .iter()
+                .any(|element| element.is_password || element.private)
     }
 
     pub fn sanitize_for_provider(mut self) -> CoreResult<Self> {
         self.session_id = sanitize_single_line(&self.session_id, 64);
-        self.transcript = redact_sensitive_text(&sanitize_single_line(
-            &self.transcript,
-            MAX_TRANSCRIPT_CHARS,
-        ));
+        self.transcript = redact_bounded(&self.transcript, MAX_TRANSCRIPT_CHARS);
         self.app.process = sanitize_single_line(&self.app.process, 128);
-        self.app.window_title =
-            redact_sensitive_text(&sanitize_single_line(&self.app.window_title, 256));
+        self.app.window_title = redact_bounded(&self.app.window_title, 256);
 
         let mut secure_input = self.has_secure_input();
         let mut ids = BTreeSet::new();
@@ -135,14 +141,15 @@ impl ScreenContext {
                 element.automation_id = None;
                 element.private = true;
             } else {
-                element.name = redact_sensitive_text(&sanitize_single_line(&element.name, 80))
-                    .replace('|', "/");
-                element.value = element.value.take().map(|value| {
-                    redact_sensitive_text(&sanitize_single_line(&value, 160)).replace('|', "/")
-                });
-                element.automation_id = element.automation_id.take().map(|value| {
-                    redact_sensitive_text(&sanitize_single_line(&value, 128)).replace('|', "/")
-                });
+                element.name = redact_bounded(&element.name, 80).replace('|', "/");
+                element.value = element
+                    .value
+                    .take()
+                    .map(|value| redact_bounded(&value, 160).replace('|', "/"));
+                element.automation_id = element
+                    .automation_id
+                    .take()
+                    .map(|value| redact_bounded(&value, 128).replace('|', "/"));
             }
             element.control_type =
                 sanitize_single_line(&element.control_type, 32).replace('|', "/");
@@ -154,8 +161,7 @@ impl ScreenContext {
         }
 
         for item in &mut self.history {
-            item.instruction = redact_sensitive_text(&sanitize_single_line(&item.instruction, 240))
-                .replace('|', "/");
+            item.instruction = redact_bounded(&item.instruction, 240).replace('|', "/");
         }
 
         self.validate()?;
@@ -360,11 +366,44 @@ mod tests {
     }
 
     #[test]
+    fn private_elements_trigger_secure_input_without_password_metadata() {
+        let mut ctx = context();
+        ctx.elements[0].private = true;
+
+        assert!(ctx.has_secure_input());
+    }
+
+    #[test]
     fn redacts_numeric_secrets_in_ui_text() {
         let mut ctx = context();
         ctx.elements[0].name = "CNIC 12345-6789012-3 code 482913".to_owned();
         let sanitized = ctx.sanitize_for_provider().unwrap();
         assert!(!sanitized.elements[0].name.contains("12345"));
         assert!(!sanitized.elements[0].name.contains("482913"));
+    }
+
+    #[test]
+    fn redacts_complete_numbers_before_truncation() {
+        let mut ctx = context();
+        let card = "4111111111111111";
+        ctx.transcript = format!("{}{card}", "a".repeat(super::MAX_TRANSCRIPT_CHARS - 10));
+        ctx.elements[0].name = format!("{}{card}", "b".repeat(70));
+
+        let sanitized = ctx.sanitize_for_provider().unwrap();
+
+        assert!(!sanitized.transcript.contains("4111"));
+        assert!(!sanitized.elements[0].name.contains("4111"));
+        assert!(
+            !sanitized
+                .transcript
+                .chars()
+                .any(|character| character.is_ascii_digit())
+        );
+        assert!(
+            !sanitized.elements[0]
+                .name
+                .chars()
+                .any(|character| character.is_ascii_digit())
+        );
     }
 }

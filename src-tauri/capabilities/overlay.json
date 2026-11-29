@@ -4,5 +4,5 @@
   "description": "Overlays can receive display state but cannot invoke application commands.",
   "platforms": ["windows"],
   "windows": ["overlay-*"],
-  "permissions": ["core:event:default"]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

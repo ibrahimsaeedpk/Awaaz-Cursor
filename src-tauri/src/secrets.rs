@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use keyring_core::{Entry, Error as KeyringError};
 use windows_native_keyring_store::Store;
+use zeroize::Zeroizing;
 
 const SERVICE_NAME: &str = "AwaazCursor";
 const MIN_KEY_LEN: usize = 8;
@@ -80,13 +81,13 @@ impl SecretStore {
             .map_err(|_| "The API key could not be saved in Windows Credential Manager.".to_owned())
     }
 
-    pub fn get(&self, provider: SecretProvider) -> Result<Option<String>, String> {
+    pub fn get(&self, provider: SecretProvider) -> Result<Option<Zeroizing<String>>, String> {
         let _access = self
             .access
             .lock()
             .map_err(|_| "Credential storage is busy.".to_owned())?;
         match Self::entry(provider)?.get_password() {
-            Ok(key) => Ok(Some(key)),
+            Ok(key) => Ok(Some(Zeroizing::new(key))),
             Err(KeyringError::NoEntry) => Ok(None),
             Err(_) => {
                 Err("The API key could not be read from Windows Credential Manager.".to_owned())

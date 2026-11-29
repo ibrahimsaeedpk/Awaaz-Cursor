@@ -28,8 +28,8 @@ impl Rect {
         self.y as i64 + self.height as i64
     }
 
-    pub const fn area(self) -> i64 {
-        self.width as i64 * self.height as i64
+    pub const fn area(self) -> u64 {
+        self.width as u64 * self.height as u64
     }
 
     pub fn center(self) -> Point {
@@ -142,8 +142,8 @@ impl MonitorGeometry {
         Ok(())
     }
 
-    pub const fn screen_area(self) -> i64 {
-        self.width as i64 * self.height as i64
+    pub const fn screen_area(self) -> u64 {
+        self.width as u64 * self.height as u64
     }
 }
 
@@ -185,12 +185,12 @@ pub fn map_image_point(
 
 pub fn validate_target_rect(rect: Rect, monitor: MonitorGeometry) -> CoreResult<()> {
     monitor.validate()?;
-    if rect.width < 8 || rect.height < 8 || rect.area() <= 0 {
+    if rect.width < 8 || rect.height < 8 {
         return Err(CoreError::InvalidTarget(
             "Target rectangle is too small.".to_owned(),
         ));
     }
-    if rect.area() > monitor.screen_area() * 60 / 100 {
+    if rect.area() as u128 > monitor.screen_area() as u128 * 60 / 100 {
         return Err(CoreError::InvalidTarget(
             "Target rectangle covers too much of the monitor.".to_owned(),
         ));
@@ -245,6 +245,20 @@ mod tests {
         assert!(validate_target_rect(Rect::new(-4000, 0, 100, 100), monitor()).is_err());
         assert!(validate_target_rect(Rect::new(-1920, 0, 2500, 1400), monitor()).is_err());
         assert!(validate_target_rect(Rect::new(-100, -100, 100, 100), monitor()).is_err());
+    }
+
+    #[test]
+    fn handles_extreme_monitor_dimensions_without_overflow() {
+        let huge = MonitorGeometry {
+            left: 0,
+            top: 0,
+            width: u32::MAX,
+            height: u32::MAX,
+            scale: 1.0,
+        };
+
+        assert_eq!(huge.screen_area(), u32::MAX as u64 * u32::MAX as u64);
+        assert!(validate_target_rect(Rect::new(0, 0, 100, 100), huge).is_ok());
     }
 
     #[test]

@@ -191,7 +191,7 @@ impl SessionController {
             .map_err(|_| "Input configuration is unavailable.".to_owned())?
             .paused;
         self.app
-            .emit("session-state", &published)
+            .emit_to("main", "session-state", &published)
             .map_err(|_| "The session state could not be updated.".to_owned())
     }
 
@@ -834,12 +834,16 @@ impl SessionWorker {
             .clone()
             .ok_or_else(|| "No guide step is available.".to_owned())?;
         session.repeated = false;
-        let mut caption = current.guide.caption.clone();
-        let mut spoken = current.guide.say.clone();
-        if current.target.is_none() && !current.guide.target.description.trim().is_empty() {
-            caption = format!("{caption} — {}", current.guide.target.description);
-            spoken = format!("{spoken} {}", current.guide.target.description);
-        }
+        let caption = if current.target.is_none() {
+            current.guide.rendered_caption()
+        } else {
+            current.guide.caption.clone()
+        };
+        let spoken = if current.target.is_none() {
+            current.guide.rendered_spoken_instruction()
+        } else {
+            current.guide.say.clone()
+        };
         self.controller.set_target(current.target.clone());
         self.update_phase(session, SessionPhase::Waiting, &caption)
             .await?;
@@ -980,9 +984,9 @@ impl SessionWorker {
             .ok_or_else(|| "No guide step is available.".to_owned())?;
         session.repeated = true;
         let text = if current.target.is_none() {
-            format!("{} {}", current.guide.say, current.guide.target.description)
+            current.guide.rendered_spoken_instruction()
         } else {
-            current.guide.say
+            current.guide.say.clone()
         };
         self.speak(session, &text).await
     }

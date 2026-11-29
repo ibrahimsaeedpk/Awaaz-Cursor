@@ -58,7 +58,7 @@ Screen text can contain prompt injection, malicious instructions, misleading lin
 
 - JSON-encapsulates observations so delimiter text cannot escape the data block;
 - labels all screen strings as untrusted in the system and user prompts;
-- redacts CNIC, card-like, and OTP-like numeric patterns;
+- redacts CNIC, card/account/phone-like, long numeric identifier, and OTP-like patterns before truncation;
 - rejects model output containing secret requests, security-disabling advice, URLs, phone numbers, or unsafe English/Urdu/Roman Urdu phrases;
 - accepts only the strict `GuideResponse` schema with no action fields;
 - resolves targets only against the current safe UI context.

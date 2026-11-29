@@ -25,7 +25,7 @@
     ],
     "security": {
       "capabilities": ["main-window", "overlay-window"],
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'",
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'; worker-src 'none'; manifest-src 'none'; media-src 'none'",
       "freezePrototype": true,
       "dangerousDisableAssetCspModification": false,
       "assetProtocol": {

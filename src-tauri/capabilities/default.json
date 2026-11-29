@@ -5,7 +5,8 @@
   "platforms": ["windows"],
   "windows": ["main"],
   "permissions": [
-    "core:event:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "allow-get-settings",
     "allow-save-settings",
     "allow-export-settings",

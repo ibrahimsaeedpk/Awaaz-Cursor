@@ -42,9 +42,7 @@ impl TtsBackend {
 
 impl ProviderSet {
     pub fn new(settings: &AppSettings, secrets: &SecretStore) -> Result<Self, String> {
-        Self::build(settings, |provider| {
-            secrets.get(provider).map(|key| key.map(Zeroizing::new))
-        })
+        Self::build(settings, |provider| secrets.get(provider))
     }
 
     fn build(
@@ -110,9 +108,7 @@ pub fn create_llm(
     secrets: &SecretStore,
 ) -> Result<Box<dyn LlmProviderTrait>, String> {
     settings.validate().map_err(|error| error.to_string())?;
-    build_llm(settings, &mut |provider| {
-        secrets.get(provider).map(|key| key.map(Zeroizing::new))
-    })
+    build_llm(settings, &mut |provider| secrets.get(provider))
 }
 
 pub fn create_stt(
@@ -120,16 +116,12 @@ pub fn create_stt(
     secrets: &SecretStore,
 ) -> Result<Box<dyn SttProviderTrait>, String> {
     settings.validate().map_err(|error| error.to_string())?;
-    build_stt(settings, &mut |provider| {
-        secrets.get(provider).map(|key| key.map(Zeroizing::new))
-    })
+    build_stt(settings, &mut |provider| secrets.get(provider))
 }
 
 pub fn create_tts(settings: &AppSettings, secrets: &SecretStore) -> Result<TtsBackend, String> {
     settings.validate().map_err(|error| error.to_string())?;
-    build_tts(settings, &mut |provider| {
-        secrets.get(provider).map(|key| key.map(Zeroizing::new))
-    })
+    build_tts(settings, &mut |provider| secrets.get(provider))
 }
 
 fn build_llm(
@@ -146,14 +138,21 @@ fn build_llm(
             GeminiLlm::new(required_key(read_key(SecretProvider::Llm)?)?)
                 .map_err(|error| error.to_string())?,
         )),
-        LlmProvider::OpenAiCompatible => Ok(Box::new(
-            OpenAiCompatibleLlm::new(
-                base_url(settings)?,
-                optional_key(read_key(SecretProvider::Llm)?, local_only)?,
-                local_only,
-            )
-            .map_err(|error| error.to_string())?,
-        )),
+        LlmProvider::OpenAiCompatible => {
+            let key = if local_only {
+                None
+            } else {
+                read_key(SecretProvider::Llm)?
+            };
+            Ok(Box::new(
+                OpenAiCompatibleLlm::new(
+                    base_url(settings)?,
+                    optional_key(key, local_only)?,
+                    local_only,
+                )
+                .map_err(|error| error.to_string())?,
+            ))
+        }
     }
 }
 
@@ -167,14 +166,21 @@ fn build_stt(
             UpliftStt::new(required_key(read_key(SecretProvider::Stt)?)?)
                 .map_err(|error| error.to_string())?,
         )),
-        SttProvider::OpenAiCompatible => Ok(Box::new(
-            OpenAiCompatibleStt::new(
-                base_url(settings)?,
-                optional_key(read_key(SecretProvider::Stt)?, local_only)?,
-                local_only,
-            )
-            .map_err(|error| error.to_string())?,
-        )),
+        SttProvider::OpenAiCompatible => {
+            let key = if local_only {
+                None
+            } else {
+                read_key(SecretProvider::Stt)?
+            };
+            Ok(Box::new(
+                OpenAiCompatibleStt::new(
+                    base_url(settings)?,
+                    optional_key(key, local_only)?,
+                    local_only,
+                )
+                .map_err(|error| error.to_string())?,
+            ))
+        }
     }
 }
 
@@ -290,7 +296,32 @@ mod tests {
         assert_eq!(providers.llm().id(), "openai_compatible");
         assert_eq!(providers.stt().id(), "openai_compatible");
         assert!(providers.uses_sapi());
-        assert!(!reads.contains(&SecretProvider::Tts));
+        assert!(reads.is_empty());
+    }
+
+    #[test]
+    fn local_only_mode_never_reads_stored_cloud_credentials() {
+        let mut settings = AppSettings::default();
+        settings.privacy = PrivacySettings {
+            local_only: true,
+            ..settings.privacy
+        };
+        settings.providers = ProviderSettings {
+            llm: LlmProvider::OpenAiCompatible,
+            stt: SttProvider::OpenAiCompatible,
+            tts: TtsProvider::WindowsSapi,
+            openai_compatible_base_url: Some("http://127.0.0.1:8080/v1".to_owned()),
+            ..settings.providers
+        };
+
+        let providers = ProviderSet::build(&settings, |_| {
+            panic!("local-only mode must not read cloud credentials")
+        })
+        .unwrap();
+
+        assert_eq!(providers.llm().id(), "openai_compatible");
+        assert_eq!(providers.stt().id(), "openai_compatible");
+        assert!(providers.uses_sapi());
     }
 
     #[test]

@@ -12,3 +12,4 @@ serde_json.workspace = true
 fancy-regex = "0.16"
 url = "2"
 base64 = "0.22"
+unicode-normalization = "0.1"

@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, RwLock, mpsc};
 use std::thread;
@@ -28,6 +27,7 @@ const TIMER_ID: usize = 1;
 
 const INJECTED_KEYBOARD_FLAGS: u32 = LLKHF_INJECTED.0 | LLKHF_LOWER_IL_INJECTED.0;
 const INJECTED_MOUSE_FLAGS: u32 = LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED;
+const LLKHF_REPEAT: u32 = 0x40;
 
 #[derive(Clone, Debug)]
 pub struct InputConfig {
@@ -277,10 +277,10 @@ struct HookContext {
 
 #[derive(Default)]
 struct HookState {
-    pressed_keys: HashSet<u16>,
     active_voice: Option<VoiceSession>,
     last_hotkey_release: Option<Instant>,
     right_ctrl_pressed_at: Option<Instant>,
+    right_ctrl_down: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -377,7 +377,9 @@ impl HookContext {
             return;
         }
         let event = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        if event.flags.0 & INJECTED_KEYBOARD_FLAGS != 0 || event.vkCode > u16::MAX as u32 {
+        if event.flags.0 & (INJECTED_KEYBOARD_FLAGS | LLKHF_REPEAT) != 0
+            || event.vkCode > u16::MAX as u32
+        {
             return;
         }
 
@@ -426,11 +428,8 @@ impl HookContext {
         let mut state = self.state.borrow_mut();
 
         if !down {
-            if !state.pressed_keys.remove(&key) {
-                return effects;
-            }
-
             if key == VK_RCONTROL.0 {
+                state.right_ctrl_down = false;
                 state.right_ctrl_pressed_at = None;
             }
 
@@ -455,11 +454,11 @@ impl HookContext {
 
         let (hotkey, mut paused) = self.config_snapshot();
         let modifiers = current_modifiers();
-        if !state.pressed_keys.insert(key) {
+
+        if key == VK_RCONTROL.0 && state.right_ctrl_down {
             return effects;
         }
-
-        if key != VK_RCONTROL.0 {
+        if key != VK_RCONTROL.0 && !is_modifier_key(key) {
             state.right_ctrl_pressed_at = None;
         }
 
@@ -502,14 +501,10 @@ impl HookContext {
         }
 
         if key == VK_RCONTROL.0 {
-            let only_modifiers_down = state
-                .pressed_keys
-                .iter()
-                .all(|pressed| is_modifier_key(*pressed));
+            state.right_ctrl_down = true;
             let can_long_press = !paused
                 && state.active_voice.is_none()
-                && hotkey.is_some_and(|hotkey| hotkey.is_default())
-                && only_modifiers_down;
+                && hotkey.is_some_and(|hotkey| hotkey.is_default());
             state.right_ctrl_pressed_at = can_long_press.then_some(now);
         }
 

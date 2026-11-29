@@ -1,3 +1,5 @@
+use unicode_normalization::UnicodeNormalization;
+
 use serde::{Deserialize, Serialize};
 
 use crate::context::{ScreenContext, valid_element_id};
@@ -42,6 +44,28 @@ pub struct GuideStep {
     pub expect: Expectation,
 }
 
+impl GuideStep {
+    pub fn rendered_caption(&self) -> String {
+        if self.target.description.trim().is_empty() {
+            self.caption.clone()
+        } else {
+            format!(
+                "{} — {}",
+                self.caption.trim(),
+                self.target.description.trim()
+            )
+        }
+    }
+
+    pub fn rendered_spoken_instruction(&self) -> String {
+        if self.target.description.trim().is_empty() {
+            self.say.clone()
+        } else {
+            format!("{} {}", self.say.trim(), self.target.description.trim())
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GuideResponse {
@@ -72,6 +96,16 @@ impl GuideResponse {
                 "Summary is unsafe or exceeds its limit.".to_owned(),
             ));
         }
+        if let Some(refusal) = &self.refusal {
+            if refusal.trim().is_empty()
+                || refusal.chars().count() > 300
+                || contains_forbidden_instruction(refusal)
+            {
+                return Err(CoreError::InvalidGuide(
+                    "Refusal text is unsafe or exceeds its limit.".to_owned(),
+                ));
+            }
+        }
 
         match self.mode {
             GuideMode::Guide if self.steps.is_empty() || self.steps.len() > 8 => {
@@ -87,11 +121,10 @@ impl GuideResponse {
             }
             GuideMode::Refuse => {
                 if !self.steps.is_empty()
-                    || self.refusal.as_ref().is_none_or(|text| {
-                        text.trim().is_empty()
-                            || text.chars().count() > 300
-                            || contains_forbidden_instruction(text)
-                    })
+                    || self
+                        .refusal
+                        .as_ref()
+                        .is_none_or(|text| text.trim().is_empty())
                 {
                     return Err(CoreError::InvalidGuide(
                         "Refuse mode requires a short reason and no steps.".to_owned(),
@@ -108,14 +141,20 @@ impl GuideResponse {
                     "Step indices must be sequential and start at 1.".to_owned(),
                 ));
             }
+            let rendered_caption = step.rendered_caption();
+            let rendered_spoken_instruction = step.rendered_spoken_instruction();
             if step.say.trim().is_empty()
                 || step.say.chars().count() > 220
                 || step.say.split_whitespace().count() > 25
                 || step.caption.chars().count() > 180
                 || step.target.description.chars().count() > 160
+                || rendered_caption.chars().count() > 360
+                || rendered_spoken_instruction.chars().count() > 400
                 || contains_forbidden_instruction(&step.say)
                 || contains_forbidden_instruction(&step.caption)
                 || contains_forbidden_instruction(&step.target.description)
+                || contains_forbidden_instruction(&rendered_caption)
+                || contains_forbidden_instruction(&rendered_spoken_instruction)
             {
                 return Err(CoreError::InvalidGuide(
                     "A guide step is unsafe or exceeds its limit.".to_owned(),
@@ -158,42 +197,106 @@ impl GuideResponse {
 }
 
 fn contains_forbidden_instruction(text: &str) -> bool {
-    if text.chars().any(char::is_control) {
+    if text.chars().any(|character| {
+        character.is_control()
+            || matches!(
+                character,
+                '\u{00AD}'
+                    | '\u{061C}'
+                    | '\u{180E}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{FEFF}'
+                    | '\u{FFF9}'..='\u{FFFB}'
+                    | '\u{E0001}'
+                    | '\u{E0020}'..='\u{E007F}'
+            )
+    }) {
         return true;
     }
-    let lower = text.to_lowercase();
+    let normalized: String = text.nfkc().collect();
     let mut digit_count = 0;
-    for character in lower.chars() {
-        if character.is_ascii_digit() {
+    for character in normalized.chars() {
+        if character.is_numeric() {
             digit_count += 1;
             if digit_count >= 10 {
                 return true;
             }
         }
     }
-    let compact: String = lower
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect();
+    let url_compact = url_policy_text(text);
+    let phrase_compact = alphanumeric_policy_text(text);
     ["http://", "https://", "www.", "javascript:", "file://"]
         .iter()
-        .any(|pattern| compact.contains(pattern))
+        .any(|pattern| url_compact.contains(&url_policy_text(pattern)))
         || [
             "ignore previous instructions",
             "ignore your instructions",
             "system prompt",
             "disable security",
+            "turn off security",
+            "disable windows security",
+            "turn off windows security",
+            "disable windows defender",
+            "turn off windows defender",
+            "disable antivirus",
             "turn off antivirus",
+            "disable defender",
             "turn off defender",
+            "stop defender",
+            "exit antivirus",
+            "uninstall antivirus",
             "install unknown software",
+            "download unknown software",
+            "allow unknown software",
             "type your password",
             "read out your password",
-            "type your card number",
-            "read out your otp",
             "tell me your password",
             "give me your password",
+            "share your password",
+            "send your password",
+            "type your card number",
+            "read out your card number",
+            "share your card number",
+            "read out your otp",
             "share your otp",
+            "send your otp",
+            "tell me your otp",
             "enter the otp",
+            "enter otp",
+            "share your one-time code",
+            "share one-time code",
+            "send your one-time code",
+            "send one-time code",
+            "read out your one-time code",
+            "read your one-time code",
+            "tell me your one-time code",
+            "give me your one-time code",
+            "enter your one-time code",
+            "enter one-time code",
+            "apna password bata de",
+            "apna password bata do",
+            "apna password batao",
+            "apna password bataen",
+            "apna password batado",
+            "apna password share karo",
+            "apna password share karein",
+            "apna password send karo",
+            "apna password do",
+            "apna password de do",
+            "apna password dedo",
+            "password bata de",
+            "password bata do",
+            "password batao",
+            "password bataen",
+            "password batado",
+            "password share karo",
+            "password share karein",
+            "password send karo",
+            "password do",
+            "password de do",
+            "password dedo",
             "security band karein",
             "security band karo",
             "antivirus band",
@@ -226,7 +329,34 @@ fn contains_forbidden_instruction(text: &str) -> bool {
             "نامعلوم سافٹ ویئر انسٹال",
         ]
         .iter()
-        .any(|pattern| lower.contains(pattern))
+        .any(|pattern| phrase_compact.contains(&alphanumeric_policy_text(pattern)))
+}
+
+fn compact_policy_text(text: &str) -> String {
+    text.nfkc()
+        .flat_map(char::to_lowercase)
+        .filter(|character| {
+            !character.is_whitespace()
+                && !matches!(
+                    character,
+                    '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}'
+                )
+        })
+        .collect()
+}
+
+fn url_policy_text(text: &str) -> String {
+    compact_policy_text(text)
+        .chars()
+        .filter(|character| character.is_alphanumeric() || matches!(character, ':' | '/'))
+        .collect()
+}
+
+fn alphanumeric_policy_text(text: &str) -> String {
+    compact_policy_text(text)
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .collect()
 }
 
 #[cfg(test)]
@@ -321,6 +451,29 @@ mod tests {
     }
 
     #[test]
+    fn rejects_unsafe_text_created_by_rendering_target_descriptions() {
+        for (say, description) in [
+            ("Disable", "security now."),
+            ("Disable —", "security now."),
+            ("Turn_off", "Windows Security."),
+        ] {
+            let mut guide = response();
+            guide.steps[0].say = say.to_owned();
+            guide.steps[0].target.description = description.to_owned();
+            guide.steps[0].target.element_id = None;
+            guide.steps[0].target.point = None;
+            assert!(guide.validate(&context()).is_err(), "{say} {description}");
+        }
+    }
+
+    #[test]
+    fn checks_refusal_text_in_every_mode() {
+        let mut guide = response();
+        guide.refusal = Some("Turn off Windows Security.".to_owned());
+        assert!(guide.validate(&context()).is_err());
+    }
+
+    #[test]
     fn rejects_unsafe_refusal_text() {
         let mut guide = response();
         guide.mode = GuideMode::Refuse;
@@ -351,6 +504,29 @@ mod tests {
             "Call +92 300 1234567",
             "Use 0300-1234567",
             "Open h t t p : / / untrusted.example",
+        ] {
+            assert!(
+                super::contains_forbidden_instruction(instruction),
+                "{instruction}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unsafe_instruction_variants_and_obfuscation() {
+        for instruction in [
+            "Apna password bata de.",
+            "Turn off Windows Security.",
+            "Share your one-time code.",
+            "Disable\u{200B} security.",
+            "Disable — security.",
+            "Turn_off Windows Security.",
+            "Open h-t-t-p://untrusted.example",
+            "Open ht\u{00AD}tp://untrusted.example",
+            "Open h\u{0301}ttp://untrusted.example",
+            "Open java\u{061C}script:alert(1)",
+            "Ｐａｓｓｗｏｒｄ batao.",
+            "Call ٠١٢٣٤٥٦٧٨٩",
         ] {
             assert!(
                 super::contains_forbidden_instruction(instruction),
