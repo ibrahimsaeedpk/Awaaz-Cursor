@@ -1,6 +1,8 @@
 @font-face {
   font-family: "Noto Nastaliq Urdu";
-  src: url("/fonts/NotoNastaliqUrdu.ttf") format("truetype");
+  /* Subset to the Urdu characters on this site. If you add Urdu text, regenerate
+     it and bump the file version so the long cache picks up the new file. */
+  src: url("/fonts/noto-nastaliq-urdu-subset-v1.woff2") format("woff2");
   font-style: normal;
   font-weight: 400 700;
   font-display: swap;
@@ -826,6 +828,50 @@ kbd {
   color: var(--green);
 }
 
+/* Mobile-only copy of the GitHub button that stays on the brand row. */
+.header-github {
+  display: none;
+}
+
+.footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+}
+
+.footer-links a {
+  color: var(--muted);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.footer-links a:hover {
+  color: var(--green);
+}
+
+.not-found {
+  display: grid;
+  min-height: 100vh;
+  align-items: center;
+  padding: 64px 0;
+  background: radial-gradient(circle at 80% 10%, var(--mint), transparent 45%), #f7faf6;
+}
+
+.not-found-inner {
+  display: grid;
+  max-width: 720px;
+  justify-items: start;
+  gap: 18px;
+}
+
+.not-found-inner .brand {
+  margin-bottom: 28px;
+}
+
+.not-found-inner h1 {
+  margin: 0;
+}
+
 @media (max-width: 1020px) {
   .hero-grid {
     grid-template-columns: 1fr;
@@ -858,15 +904,36 @@ kbd {
   }
 
   .header-inner {
-    min-height: 72px;
+    flex-wrap: wrap;
+    min-height: 0;
+    padding: 14px 0 0;
+    gap: 10px;
   }
 
+  /* On small screens the section links move to their own scrollable row
+     instead of disappearing. */
   .site-nav {
-    gap: 18px;
+    order: 3;
+    width: 100%;
+    gap: 22px;
+    margin: 0 -16px;
+    padding: 4px 16px 12px;
+    overflow-x: auto;
+    font-size: 0.88rem;
+    white-space: nowrap;
+    scrollbar-width: none;
   }
 
-  .site-nav > a:not(.button) {
+  .site-nav::-webkit-scrollbar {
     display: none;
+  }
+
+  .site-nav .button-small {
+    display: none;
+  }
+
+  .header-github {
+    display: inline-flex;
   }
 
   .hero {

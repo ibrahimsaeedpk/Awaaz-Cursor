@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://awaaz-cursor.vercel.app/sitemap.xml
