@@ -64,11 +64,17 @@ impl SettingsStore {
             return Err("Settings file exceeds the safe size limit.".to_owned());
         }
         let bytes = fs::read(&self.path).map_err(|_| "Settings could not be read.".to_owned())?;
-        let settings: AppSettings = serde_json::from_slice(&bytes)
+        let mut settings: AppSettings = serde_json::from_slice(&bytes)
             .map_err(|_| "Settings file is not valid JSON.".to_owned())?;
+        let migrated = settings.migrate_retired_models();
         settings
             .validate()
             .map_err(|error| format!("Settings validation failed: {error}"))?;
+        if migrated {
+            // Best effort: the migrated value is already in memory, and the next
+            // save from the UI writes it again if this write fails.
+            let _ = self.save(&settings);
+        }
         Ok(settings)
     }
 
@@ -102,8 +108,9 @@ impl SettingsStore {
         if input.len() as u64 > MAX_SETTINGS_BYTES {
             return Err("Imported settings exceed the safe size limit.".to_owned());
         }
-        let settings: AppSettings = serde_json::from_str(input)
+        let mut settings: AppSettings = serde_json::from_str(input)
             .map_err(|_| "Imported settings are not valid JSON.".to_owned())?;
+        settings.migrate_retired_models();
         settings
             .validate()
             .map_err(|error| format!("Imported settings validation failed: {error}"))?;

@@ -13,7 +13,10 @@ use zeroize::Zeroizing;
 use crate::http::{append_path, client_for, endpoint, map_request_error, read_json_limited};
 use crate::{LlmProvider, ProviderError, ProviderResult};
 
-const LLM_TIMEOUT: Duration = Duration::from_secs(15);
+const LLM_TIMEOUT: Duration = Duration::from_secs(30);
+/// Thinking tokens count toward `max_tokens` on current Claude models, so the
+/// short JSON answer needs headroom beyond its own length.
+const ANTHROPIC_MAX_TOKENS: u32 = 16_000;
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const ANTHROPIC_URL: &str = "https://api.anthropic.com/v1/messages";
 const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -61,18 +64,32 @@ impl AnthropicLlm {
                 }
             }));
         }
-        let body = json!({
+        // Structured outputs replace the old forced `tool_choice`, which current
+        // models (Claude Opus 5.5, Claude Sonnet 5.5) reject with a 400.
+        let mut output_config = json!({
+            "format": { "type": "json_schema", "schema": structured_output_schema() }
+        });
+        if supports_effort(&options.model) {
+            // Thinking is always on for current models. Low effort keeps a spoken
+            // guide inside the request timeout; raise it if pointing accuracy suffers.
+            output_config["effort"] = json!("low");
+        }
+        let mut body = json!({
             "model": options.model,
-            "max_tokens": 1200,
+            "max_tokens": ANTHROPIC_MAX_TOKENS,
             "system": system_with_schema(context.user_language),
             "messages": [{ "role": "user", "content": content }],
-            "tools": [{
-                "name": "provide_guide",
-                "description": "Return the next safe Awaaz Cursor guide response.",
-                "input_schema": guide_response_schema()
-            }],
-            "tool_choice": { "type": "tool", "name": "provide_guide" }
+            "output_config": output_config
         });
+        if supports_server_fallback(&options.model) {
+            // On a safety decline, the API re-runs the request on a fallback model
+            // inside the same call instead of returning an empty refusal.
+            headers.insert(
+                "anthropic-beta",
+                HeaderValue::from_static("server-side-fallback-2026-07-01"),
+            );
+            body["fallbacks"] = json!("default");
+        }
         let response = client
             .post(url)
             .headers(headers)
@@ -81,8 +98,8 @@ impl AnthropicLlm {
             .await
             .map_err(map_request_error)?;
         let value = read_json_limited(response, MAX_RESPONSE_BYTES).await?;
-        let guide = anthropic_guide_value(&value)?;
-        parse_guide_value(guide, context)
+        let text = anthropic_response_text(&value)?;
+        parse_guide_json(&text, context)
     }
 }
 
@@ -329,19 +346,108 @@ fn validate_model(model: &str) -> ProviderResult<()> {
     Ok(())
 }
 
-fn anthropic_guide_value(value: &Value) -> ProviderResult<&Value> {
+/// Models that accept `output_config.effort`. Older IDs reject it with a 400.
+fn supports_effort(model: &str) -> bool {
+    [
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-haiku-5",
+        "claude-fable-5",
+        "claude-mythos-5",
+        "claude-opus-4-6",
+        "claude-opus-4-7",
+        "claude-opus-4-8",
+        "claude-sonnet-4-6",
+    ]
+    .iter()
+    .any(|prefix| model.starts_with(prefix))
+}
+
+/// Models that accept the server-side `fallbacks` parameter.
+fn supports_server_fallback(model: &str) -> bool {
+    matches!(
+        model,
+        "claude-opus-5-5"
+            | "claude-opus-5"
+            | "claude-sonnet-5-5"
+            | "claude-fable-5-1"
+            | "claude-fable-5-2"
+    )
+}
+
+/// The guide schema reduced to the JSON Schema subset that Anthropic structured
+/// outputs accept. Length, range, pattern and array-size limits are removed here
+/// and still enforced locally by `GuideResponse::validate`.
+fn structured_output_schema() -> Value {
+    fn reduce(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for key in [
+                    "$schema",
+                    "title",
+                    "minLength",
+                    "maxLength",
+                    "minimum",
+                    "maximum",
+                    "minItems",
+                    "maxItems",
+                    "pattern",
+                ] {
+                    map.remove(key);
+                }
+                for child in map.values_mut() {
+                    reduce(child);
+                }
+                // `"type": ["string", "null"]` becomes an `anyOf` of each type,
+                // with the remaining keywords kept on the non-null branch.
+                if let Some(Value::Array(types)) = map.get("type").cloned() {
+                    map.remove("type");
+                    let rest = std::mem::take(map);
+                    let branches = types
+                        .into_iter()
+                        .map(|kind| {
+                            if kind == "null" {
+                                json!({ "type": "null" })
+                            } else {
+                                let mut branch = rest.clone();
+                                branch.insert("type".to_owned(), kind);
+                                Value::Object(branch)
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    map.insert("anyOf".to_owned(), Value::Array(branches));
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(reduce),
+            _ => {}
+        }
+    }
+    let mut schema = guide_response_schema();
+    reduce(&mut schema);
+    schema
+}
+
+fn anthropic_response_text(value: &Value) -> ProviderResult<String> {
+    // A refusal or a truncated answer does not match the schema.
+    if value["stop_reason"] != "end_turn" {
+        return Err(ProviderError::InvalidResponse);
+    }
     let content = value["content"]
         .as_array()
         .ok_or(ProviderError::InvalidResponse)?;
+    let mut text = String::new();
     for block in content {
-        if block["type"] == "tool_use" && block["name"] == "provide_guide" {
-            return block["input"]
-                .as_object()
-                .map(|_| block.get("input").unwrap())
-                .ok_or(ProviderError::InvalidResponse);
+        if block["type"] == "text" {
+            if let Some(part) = block["text"].as_str() {
+                text.push_str(part);
+            }
         }
     }
-    Err(ProviderError::InvalidResponse)
+    if text.is_empty() {
+        Err(ProviderError::InvalidResponse)
+    } else {
+        Ok(text)
+    }
 }
 
 fn gemini_response_text(value: &Value) -> ProviderResult<String> {
@@ -436,8 +542,9 @@ fn private_screen_refusal(language: Language) -> GuideResponse {
 #[cfg(test)]
 mod tests {
     use super::{
-        anthropic_guide_value, gemini_response_text, openai_response_text, parse_guide_json,
-        sanitize_provider_context,
+        anthropic_response_text, gemini_response_text, openai_response_text, parse_guide_json,
+        sanitize_provider_context, structured_output_schema, supports_effort,
+        supports_server_fallback,
     };
     use awaaz_core_types::context::{AppInfo, CursorPosition, ScreenContext, UiElement};
     use awaaz_core_types::language::Language;
@@ -494,25 +601,62 @@ mod tests {
     #[test]
     fn extracts_each_providers_text_or_tool_payload() {
         let anthropic = json!({
-            "content": [{
-                "type": "tool_use",
-                "name": "provide_guide",
-                "input": response()
-            }]
+            "stop_reason": "end_turn",
+            "content": [
+                { "type": "thinking", "thinking": "", "signature": "sig" },
+                { "type": "text", "text": response().to_string() }
+            ]
         });
-        assert!(anthropic_guide_value(&anthropic).is_ok());
-        let wrong_tool = json!({
-            "content": [{
-                "type": "tool_use",
-                "name": "unexpected_tool",
-                "input": response()
-            }]
+        let text = anthropic_response_text(&anthropic).unwrap();
+        assert!(parse_guide_json(&text, &context()).is_ok());
+        let refused = json!({ "stop_reason": "refusal", "content": [] });
+        assert!(anthropic_response_text(&refused).is_err());
+        let truncated = json!({
+            "stop_reason": "max_tokens",
+            "content": [{ "type": "text", "text": "{\"mode\":" }]
         });
-        assert!(anthropic_guide_value(&wrong_tool).is_err());
+        assert!(anthropic_response_text(&truncated).is_err());
         let gemini = json!({ "candidates": [{ "content": { "parts": [{ "text": "{}" }] } }] });
         assert_eq!(gemini_response_text(&gemini).unwrap().as_str(), "{}");
         let openai = json!({ "choices": [{ "message": { "content": "{}" } }] });
         assert_eq!(openai_response_text(&openai).unwrap().as_str(), "{}");
+    }
+
+    #[test]
+    fn structured_output_schema_uses_only_the_supported_subset() {
+        let schema = structured_output_schema().to_string();
+        for keyword in [
+            "\"maxLength\"",
+            "\"minLength\"",
+            "\"minimum\"",
+            "\"maximum\"",
+            "\"minItems\"",
+            "\"maxItems\"",
+            "\"pattern\"",
+            "\"$schema\"",
+            "[\"string\",\"null\"]",
+            "[\"array\",\"null\"]",
+        ] {
+            assert!(!schema.contains(keyword), "schema still contains {keyword}");
+        }
+        let value = structured_output_schema();
+        assert_eq!(value["additionalProperties"], false);
+        let element_id = &value["properties"]["steps"]["items"]["properties"]["target"]["properties"]
+            ["elementId"];
+        assert_eq!(element_id["anyOf"][0]["type"], "string");
+        assert_eq!(element_id["anyOf"][1]["type"], "null");
+        let point =
+            &value["properties"]["steps"]["items"]["properties"]["target"]["properties"]["point"];
+        assert_eq!(point["anyOf"][0]["items"]["type"], "integer");
+    }
+
+    #[test]
+    fn only_current_models_get_effort_and_fallbacks() {
+        assert!(supports_effort("claude-opus-5-5"));
+        assert!(supports_effort("claude-sonnet-5-5"));
+        assert!(!supports_effort("claude-haiku-4-5"));
+        assert!(supports_server_fallback("claude-opus-5-5"));
+        assert!(!supports_server_fallback("claude-haiku-5-5"));
     }
 
     #[test]

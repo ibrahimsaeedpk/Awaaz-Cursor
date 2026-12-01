@@ -22,6 +22,25 @@ const emptyKeys: Record<ProviderKind, KeyState> = {
   tts: { value: "", saved: null },
 };
 
+// Tauri rejects `invoke` with the command's error string, not an Error object.
+function errorMessage(reason: unknown, fallback: string): string {
+  if (typeof reason === "string" && reason.trim()) return reason;
+  if (reason instanceof Error && reason.message) return reason.message;
+  return fallback;
+}
+
+// The blocked-apps textarea is edited as raw lines; drop blank ones before the
+// backend validates the list.
+function prepareForSave(settings: AppSettings): AppSettings {
+  return {
+    ...settings,
+    privacy: {
+      ...settings.privacy,
+      blockedApps: settings.privacy.blockedApps.map((app) => app.trim()).filter(Boolean),
+    },
+  };
+}
+
 export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [uiLanguage, setUiLanguage] = useState<Language>("urdu");
@@ -126,7 +145,7 @@ export default function App() {
       await action();
       if (success) setNotice(success);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : t.error);
+      setError(errorMessage(reason, t.error));
     } finally {
       setBusy(false);
     }
@@ -136,18 +155,32 @@ export default function App() {
     setSettings((current) => (current ? { ...current, ...patch } : current));
   }
 
+  async function persistSettings(next: AppSettings) {
+    const saved = await invoke<AppSettings>("save_settings", { settings: prepareForSave(next) });
+    setSettings(saved);
+    return saved;
+  }
+
   async function completeOnboarding() {
     if (!settings || !consent) return;
-    const next = { ...settings, uiLanguage, onboardingComplete: true };
     await run(async () => {
-      const saved = await invoke<AppSettings>("save_settings", { settings: next });
-      setSettings(saved);
+      await persistSettings({ ...settings, uiLanguage, onboardingComplete: true });
       setOnboardingStep("setup");
     });
   }
 
-  async function startTutorial() {
+  async function finishSetup() {
+    if (!settings) return;
     await run(async () => {
+      await persistSettings({ ...settings, uiLanguage });
+      setOnboardingStep("done");
+    });
+  }
+
+  async function startTutorial() {
+    if (!settings) return;
+    await run(async () => {
+      await persistSettings({ ...settings, uiLanguage });
       setOnboardingStep("done");
       setTab("session");
       const question = uiLanguage === "urdu" ? "اسٹارٹ بٹن کہاں ہے؟" : "Where is the Start button?";
@@ -200,7 +233,8 @@ export default function App() {
     const value = keys[provider].value;
     if (!value) return;
     await run(async () => {
-      await invoke("set_provider_key", { provider, api_key: value });
+      // Tauri v2 maps the Rust `api_key` argument to camelCase `apiKey`.
+      await invoke("set_provider_key", { provider, apiKey: value });
       setKeys((current) => ({
         ...current,
         [provider]: { value: "", saved: true },
@@ -220,10 +254,8 @@ export default function App() {
 
   async function saveAll() {
     if (!settings) return;
-    const next = { ...settings, uiLanguage };
     await run(async () => {
-      const saved = await invoke<AppSettings>("save_settings", { settings: next });
-      setSettings(saved);
+      await persistSettings({ ...settings, uiLanguage });
     }, t.saved);
   }
 
@@ -389,7 +421,7 @@ export default function App() {
               </div>
               <button type="button" disabled={busy} onClick={() => void startTutorial()}>{t.tutorial}</button>
             </div>
-            <button className="primary" type="button" disabled={busy} onClick={() => setOnboardingStep("done")}>
+            <button className="primary" type="button" disabled={busy} onClick={() => void finishSetup()}>
               {t.finishSetup}
             </button>
           </section>
@@ -591,7 +623,9 @@ export default function App() {
             </label>
           </div>
 
-          {settings.providers.llm === "openai_compatible" && (
+          {(settings.providers.llm === "openai_compatible" ||
+            settings.providers.stt === "openai_compatible" ||
+            settings.privacy.localOnly) && (
             <label className="field endpoint-field">
               <span>OpenAI-compatible base URL</span>
               <input

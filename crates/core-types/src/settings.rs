@@ -30,6 +30,27 @@ pub const SETTINGS_VERSION: u16 = 1;
 pub const MAX_BLOCKED_APPS: usize = 64;
 pub const MAX_MODEL_ID_LEN: usize = 128;
 pub const MAX_ENDPOINT_LEN: usize = 2048;
+pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-opus-5-5";
+
+/// Anthropic model IDs that the API no longer serves. Saved settings that still
+/// name one of these are moved to [`DEFAULT_ANTHROPIC_MODEL`] on load, otherwise
+/// every guide request would fail with a not-found error.
+const RETIRED_ANTHROPIC_MODELS: &[&str] = &[
+    "claude-sonnet-4-5",
+    "claude-sonnet-4-5-20250929",
+    "claude-opus-4-1",
+    "claude-opus-4-1-20250805",
+    "claude-sonnet-4-0",
+    "claude-sonnet-4-20250514",
+    "claude-opus-4-0",
+    "claude-opus-4-20250514",
+    "claude-2.0",
+    "claude-2.1",
+];
+
+fn is_retired_anthropic_model(model: &str) -> bool {
+    RETIRED_ANTHROPIC_MODELS.contains(&model) || model.starts_with("claude-3-")
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -115,7 +136,7 @@ impl Default for AppSettings {
             hotkey: "Ctrl+Alt+Space".to_owned(),
             providers: ProviderSettings {
                 llm: LlmProvider::Anthropic,
-                llm_model: "claude-sonnet-4-5".to_owned(),
+                llm_model: DEFAULT_ANTHROPIC_MODEL.to_owned(),
                 stt: SttProvider::Uplift,
                 stt_model: "scribe-mini".to_owned(),
                 tts: TtsProvider::Uplift,
@@ -155,6 +176,18 @@ pub fn default_blocked_apps() -> Vec<String> {
 }
 
 impl AppSettings {
+    /// Replaces a retired Anthropic model ID with the current default.
+    /// Returns `true` when the settings were changed.
+    pub fn migrate_retired_models(&mut self) -> bool {
+        if self.providers.llm == LlmProvider::Anthropic
+            && is_retired_anthropic_model(&self.providers.llm_model)
+        {
+            self.providers.llm_model = DEFAULT_ANTHROPIC_MODEL.to_owned();
+            return true;
+        }
+        false
+    }
+
     pub fn validate(&self) -> CoreResult<()> {
         if self.version != SETTINGS_VERSION {
             return Err(CoreError::InvalidSettings(
@@ -366,6 +399,29 @@ pub fn validate_provider_endpoint(endpoint: &str, allow_local: bool) -> CoreResu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_anthropic_models_move_to_the_current_default() {
+        let mut settings = AppSettings::default();
+        settings.providers.llm_model = "claude-sonnet-4-5".to_owned();
+        assert!(settings.migrate_retired_models());
+        assert_eq!(settings.providers.llm_model, DEFAULT_ANTHROPIC_MODEL);
+
+        settings.providers.llm_model = "claude-3-5-haiku-20241022".to_owned();
+        assert!(settings.migrate_retired_models());
+
+        settings.providers.llm_model = "claude-sonnet-5-5".to_owned();
+        assert!(!settings.migrate_retired_models());
+        assert_eq!(settings.providers.llm_model, "claude-sonnet-5-5");
+    }
+
+    #[test]
+    fn model_migration_leaves_other_providers_alone() {
+        let mut settings = AppSettings::default();
+        settings.providers.llm = LlmProvider::OpenAiCompatible;
+        settings.providers.llm_model = "claude-sonnet-4-5".to_owned();
+        assert!(!settings.migrate_retired_models());
+    }
 
     #[test]
     fn settings_without_a_spoken_language_keep_auto_detection() {

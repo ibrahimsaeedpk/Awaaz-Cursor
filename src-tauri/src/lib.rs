@@ -43,7 +43,8 @@ use crate::session::{InputActionsAdapter, SessionController};
 use crate::session_model::{SessionHistory, SessionSnapshot};
 use crate::settings_store::{AppState, SettingsStore};
 
-const PROVIDER_TEST_TIMEOUT: Duration = Duration::from_secs(20);
+// Longer than the LLM adapter's own 30 s budget, so its timeout error surfaces.
+const PROVIDER_TEST_TIMEOUT: Duration = Duration::from_secs(35);
 const MICROPHONE_TEST_TIMEOUT: Duration = Duration::from_secs(8);
 const VOICE_SAMPLE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -180,13 +181,15 @@ fn set_paused(state: tauri::State<'_, AppState>, paused: bool) -> Result<(), Str
 }
 
 #[tauri::command]
-fn clear_history(state: tauri::State<'_, AppState>) -> Result<(), String> {
+fn clear_history(state: tauri::State<'_, AppState>) -> Result<SessionSnapshot, String> {
     state
         .history
         .lock()
         .map_err(|_| "Session history is unavailable.".to_owned())?
         .clear();
-    state.session.refresh()
+    state.session.refresh()?;
+    // The UI replaces its session state with this value, so it must be a snapshot.
+    state.session.snapshot()
 }
 
 #[tauri::command]
@@ -334,7 +337,7 @@ async fn play_voice_sample(state: tauri::State<'_, AppState>) -> Result<(), Stri
     } else {
         match settings.ui_language {
             Language::Urdu => {
-                "عواج کرسی تیار ہے۔ میں اس اسکرین پر آپ کی مدد کر سکتا ہوں۔".to_owned()
+                "آواز کرسر تیار ہے۔ میں اس اسکرین پر آپ کی مدد کر سکتا ہوں۔".to_owned()
             }
             Language::English => {
                 "Awaaz Cursor is ready. I can help you with this screen.".to_owned()
